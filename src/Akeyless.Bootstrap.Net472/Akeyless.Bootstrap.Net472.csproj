@@ -6,6 +6,9 @@
     <Nullable>disable</Nullable>
     <LangVersion>9.0</LangVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Emits Akeyless.Bootstrap.Net472.dll.config with the binding redirects a host application has to merge. -->
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
   </PropertyGroup>
   <ItemGroup>
     <!-- Last line on NuGet that targets netstandard2.0 (required for .NET Framework). 2.20.2+ is .NETStandard2.1-only. -->
@@ -17,6 +20,5 @@
   <ItemGroup>
     <Reference Include="System.Configuration" />
     <Reference Include="System.Net.Http" />
-    <Reference Include="System.Web" />
   </ItemGroup>
 </Project>

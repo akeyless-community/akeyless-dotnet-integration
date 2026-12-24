@@ -4,9 +4,21 @@ Run **elevated** PowerShell on the IIS server after publishing `Akeyless.IIS.Age
 
 ```powershell
 $bin = "C:\Program Files\Akeyless\IIS-Agent\Akeyless.IIS.Agent.exe"
-sc.exe create AkeylessIISAgent binPath= "`"$bin`"" start= auto DisplayName= "Akeyless IIS Agent"
-sc.exe description AkeylessIISAgent "Local loopback proxy for Akeyless secret resolution on IIS hosts."
-sc.exe start AkeylessIISAgent
+New-Service -Name AkeylessIISAgent -BinaryPathName "`"$bin`"" -StartupType Automatic `
+  -DisplayName "Akeyless IIS Agent" `
+  -Description "Local loopback proxy for Akeyless secret resolution on IIS hosts."
+Start-Service AkeylessIISAgent
+```
+
+Use `New-Service` rather than `sc.exe create`: Windows PowerShell 5.1 drops the inner quotes when it calls `sc.exe`, which leaves an unquoted service path (a known privilege-escalation risk when the path contains spaces).
+
+If you installed the service with an earlier version of this example, check the path and quote it if needed:
+
+```powershell
+$key = "HKLM:\SYSTEM\CurrentControlSet\Services\AkeylessIISAgent"
+(Get-ItemProperty $key).ImagePath                          # must start with a double quote
+Set-ItemProperty $key ImagePath "`"$bin`""
+Restart-Service AkeylessIISAgent
 ```
 
 - Copy `appsettings.json` next to the executable and set **`AkeylessAgent:AccessId`**, **`AccessKey`**, **`GatewayUrl`**, **`AllowedConfigurationRoots`**, and **`ListenUrl`** (must remain loopback, e.g. `http://127.0.0.1:17890`).
