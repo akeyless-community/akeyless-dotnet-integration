@@ -10,7 +10,7 @@ Sample code for loading secrets from the Akeyless Gateway at application startup
 2. **Fetch** — Either the **local IIS Agent** (`AKEYLESS_AGENT_URL`, recommended for production) resolves paths over **loopback HTTP**, or each process calls the **Gateway** directly using `AKEYLESS_ACCESS_ID` / `AKEYLESS_ACCESS_KEY`.
 3. **Enrich** — Resolved values override the placeholders during startup. After that, application code uses configuration **as usual** (no branching on Akeyless vs file):
    - **.NET 8:** an in-memory layer is added on top of `appsettings.json` / environment so **`IConfiguration`**, **`IOptions<T>`**, and **`builder.Configuration`** return the resolved string.
-   - **.NET Framework:** resolved values are written onto **`ConfigurationManager`** where the platform allows (connection strings in-place; app settings via IIS `web.config` metadata when available). Any key that cannot be patched in-place is still served through the same keys via a small in-memory overlay—use **`ConfigurationManager`** or point your existing static helper at **`AppConfiguration`** (one delegation, no per-key Akeyless logic).
+   - **.NET Framework:** resolved values replace the placeholders in the in-memory **`ConfigurationManager`**, for both app settings and connection strings (`web.config` on disk is not changed). If a key cannot be updated, a warning is logged and **`AppConfiguration`** still returns the secret—use **`ConfigurationManager`** or point your existing static helper at **`AppConfiguration`** (one delegation, no per-key Akeyless logic).
 
 Logical keys for discovery match runtime lookup:
 
@@ -56,6 +56,8 @@ Publish the agent, configure `appsettings.json` (or environment variables such a
 ### 1. Add the library
 
 Reference the `Akeyless.Bootstrap.Net472` project from your web application, or add the same package reference (`akeyless` 2.20.1) and copy the source files if you prefer a single project.
+
+Add the [binding redirects](src/Akeyless.Bootstrap.Net472/README.md#binding-redirects) to your `web.config`; without them the application fails to load `System.Text.Json` at startup.
 
 ### 2. Declare references in `web.config`
 

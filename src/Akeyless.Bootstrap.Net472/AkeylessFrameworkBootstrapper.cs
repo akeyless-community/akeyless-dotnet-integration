@@ -11,6 +11,12 @@ namespace Akeyless.Bootstrap
     public static class AkeylessFrameworkBootstrapper
     {
         private static readonly object LoadLock = new object();
+
+        // Enrichment replaces the akeyless:// references in ConfigurationManager, so a refresh cannot find them again.
+        // Editing web.config restarts the application, which also clears this.
+        private static readonly Dictionary<string, SecretBinding> KnownBindings =
+            new Dictionary<string, SecretBinding>(StringComparer.OrdinalIgnoreCase);
+
         private static System.Threading.Timer _refreshTimer;
 
         /// <summary>
@@ -97,7 +103,12 @@ namespace Akeyless.Bootstrap
             error = null;
             try
             {
-                var bindings = ConfigurationSecretDiscovery.Discover().ToList();
+                foreach (var found in ConfigurationSecretDiscovery.Discover())
+                {
+                    KnownBindings[found.LogicalKey] = found;
+                }
+
+                var bindings = KnownBindings.Values.ToList();
                 foreach (var extra in ConfigurationSecretDiscovery.FromEnvironmentSecretList(
                              Environment.GetEnvironmentVariable("AKEYLESS_SECRET_NAMES")))
                 {

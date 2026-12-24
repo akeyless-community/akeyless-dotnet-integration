@@ -219,6 +219,8 @@ For **each application pool** that runs an app with `akeyless://` references:
 
 Reference project **`Akeyless.Bootstrap.Net472`** from your web application (or replicate its source and the `akeyless` **2.20.1** package reference).
 
+Merge the generated [binding redirects](../src/Akeyless.Bootstrap.Net472/README.md#binding-redirects) into your `web.config`. Without them the application fails to load `System.Text.Json` at startup.
+
 ### 8.2 Declare references in `web.config`
 
 Store references, not secret values:
@@ -252,9 +254,9 @@ Template: [examples/net472/Global.asax.cs.example](../examples/net472/Global.asa
 
 **What happens internally:**
 
-1. Scan `web.config` / `ConfigurationManager` / environment for `akeyless://` values.
+1. Scan `ConfigurationManager` (the merged `web.config`) and the environment for `akeyless://` values.
 2. Batch-fetch paths via **`AKEYLESS_AGENT_URL`** (or direct Gateway if unset).
-3. Apply resolved values to **`ConfigurationManager`** where supported, plus an in-memory overlay for any keys that cannot be patched in place.
+3. Replace the references in the in-memory **`ConfigurationManager`**. If a key cannot be updated, a warning is logged and **`AppConfiguration`** still returns the secret.
 
 ### 8.4 Read configuration in application code
 
@@ -401,7 +403,8 @@ on the application process instead.
 | `/health` ok but `/health/ready` unhealthy | Bad `GatewayUrl`, network, or AccessId/AccessKey | Fix agent `AkeylessAgent` settings; readiness reports `unreachable`, `auth_failed`, or `missing_credentials` |
 | Secret path not found | Wrong path or ACL | Path in config matches Akeyless item; API key can read it |
 | `discover-and-resolve` fails | Path outside allowlist | Add site root to `AllowedConfigurationRoots` |
-| Framework app still shows `akeyless://` at runtime | Enrichment did not patch that key | Use `AppConfiguration` in your central helper; verify `EnrichConfigurationAtStartup()` runs first in `Application_Start` |
+| Framework app still shows `akeyless://` at runtime | The value was read before enrichment, or the key could not be updated | Verify `EnrichConfigurationAtStartup()` runs first in `Application_Start`; check the trace log for a warning and use `AppConfiguration` for that key |
+| Startup fails to load `System.Text.Json` or another assembly | Missing binding redirects | Merge the [generated redirects](../src/Akeyless.Bootstrap.Net472/README.md#binding-redirects) into `web.config` |
 | Tests fail locally | Missing .NET 8 SDK | Install SDK; run `dotnet test` from repo root |
 
 ---
@@ -437,6 +440,7 @@ The same command runs on **GitHub Actions** for every push and pull request to `
 | **Agent allowlist** | `discover-and-resolve` returns **403** when the config file path is outside `AllowedConfigurationRoots` (`AgentApiTests`, `AllowedPathValidatorTests`). |
 | **XML config discovery (agent)** | `appSettings` and `connectionStrings` in a single `web.config`; following **`appSettings configSource`** to an external file (`ConfigurationDiscoveryServiceTests`). |
 | **ASP.NET Core config discovery** | Nested `IConfiguration` keys; env vars whose **value** is `akeyless://`; parsing `AKEYLESS_SECRET_NAMES` (`ConfigurationSecretDiscoveryNet8Tests`). |
+| **.NET Framework enrichment** (Windows only) | `ConfigurationManager` and `AppConfiguration` return secrets after startup and after refreshes; also in a hosted ASP.NET application with `configSource` files and the generated binding redirects (`tests/Akeyless.Bootstrap.Net472.Tests`). |
 | **Agent HTTP client** | `AkeylessLocalAgentClient` POST URLs and JSON mapping for `/api/v1/resolve` and `/api/v1/discover-and-resolve` (`AgentClientTests`). |
 
 ### Test environment notes
@@ -454,7 +458,7 @@ These paths are implemented in the repository but require **manual** or **enviro
 | **Live Akeyless Gateway** | Create secrets + API key; run agent and sample app against your Gateway (Steps 7 and 10 above). |
 | **Windows Service install** | Publish agent; install with `scripts/install-windows-service.example.md`; confirm service starts and `/health` responds. |
 | **IIS application pools** | Set `AKEYLESS_AGENT_URL` on a pool; recycle; confirm Framework/Core app starts and reads resolved config. |
-| **.NET Framework enrichment** | `EnrichConfigurationAtStartup()` patching `ConfigurationManager` / `AppConfiguration` on IIS or full Framework runtime. |
+| **.NET Framework enrichment under IIS** | `EnrichConfigurationAtStartup()` in a real IIS application pool (automated tests host ASP.NET without IIS). |
 | **Loopback-only enforcement** | Confirm non-loopback callers receive **403** from the agent (production middleware; disabled in test environment). |
 | **Agent memory cache / TTL** | Observe cache behavior under load or after `CacheTtlSeconds` expires (not asserted in unit tests). |
 | **Framework TTL refresh** | `AKEYLESS_CACHE_TTL_SECONDS` periodic re-fetch on .NET Framework. |

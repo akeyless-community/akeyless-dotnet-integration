@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Configuration;
 using System.Reflection;
-using System.Web.Configuration;
 
 namespace Akeyless.Bootstrap
 {
@@ -14,9 +14,17 @@ namespace Akeyless.Bootstrap
     {
         private const string ConnectionStringsPrefix = "ConnectionStrings:";
 
+        // Runtime configuration is locked by a private flag with no public switch. .NET Framework is in maintenance,
+        // so the field is stable; if it is ever missing, AppConfiguration still serves the value.
+        private static readonly FieldInfo ElementReadOnlyField =
+            typeof(ConfigurationElement).GetField("_bReadOnly", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static readonly PropertyInfo CollectionReadOnlyProperty =
+            typeof(NameObjectCollectionBase).GetProperty("IsReadOnly", BindingFlags.Instance | BindingFlags.NonPublic);
+
         /// <summary>
-        /// Overwrites <c>akeyless://</c> placeholders in <see cref="ConfigurationManager"/> where the platform allows.
-        /// Keys that cannot be patched in-place remain available via <see cref="AppSecrets"/> and <see cref="AppConfiguration"/>.
+        /// Overwrites <c>akeyless://</c> placeholders in the in-memory <see cref="ConfigurationManager"/>; nothing is
+        /// written to disk. A key that cannot be updated stays available via <see cref="AppConfiguration"/>.
         /// </summary>
         internal static void ApplyResolvedValues(IReadOnlyDictionary<string, string> resolved)
         {
@@ -25,165 +33,90 @@ namespace Akeyless.Bootstrap
                 return;
             }
 
-            var appSettingsPatched = 0;
-            var connectionStringsPatched = 0;
-
+            var appSettings = 0;
+            var connectionStrings = 0;
             foreach (var pair in resolved)
             {
-                if (TryApplyConnectionString(pair.Key, pair.Value))
+                try
                 {
-                    connectionStringsPatched++;
-                    continue;
+                    if (!pair.Key.StartsWith(ConnectionStringsPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SetAppSetting(pair.Key, pair.Value);
+                        appSettings++;
+                    }
+                    else if (SetConnectionString(pair.Key.Substring(ConnectionStringsPrefix.Length), pair.Value))
+                    {
+                        connectionStrings++;
+                    }
                 }
-
-                if (TryApplyAppSetting(pair.Key, pair.Value))
+                catch (Exception ex)
                 {
-                    appSettingsPatched++;
+                    AkeylessIntegrationLog.Warning(
+                        "ConfigurationManager still returns the reference for '" + pair.Key +
+                        "'; read it through AppConfiguration. Cause: " + ex.GetType().Name);
                 }
             }
 
             AkeylessIntegrationLog.Info(
-                "Configuration enrichment applied: appSettings=" + appSettingsPatched +
-                ", connectionStrings=" + connectionStringsPatched +
+                "Configuration enrichment applied: appSettings=" + appSettings +
+                ", connectionStrings=" + connectionStrings +
                 ", totalBindings=" + resolved.Count + ".");
         }
 
-        private static bool TryApplyConnectionString(string logicalKey, string resolvedValue)
+        private static bool SetConnectionString(string name, string value)
         {
-            if (!logicalKey.StartsWith(ConnectionStringsPrefix, StringComparison.OrdinalIgnoreCase))
+            var settings = ConfigurationManager.ConnectionStrings[name];
+            if (settings == null)
             {
                 return false;
             }
 
-            var name = logicalKey.Substring(ConnectionStringsPrefix.Length);
-            if (string.IsNullOrEmpty(name))
+            var locked = settings.IsReadOnly();
+            if (locked)
             {
-                return false;
+                if (ElementReadOnlyField == null)
+                {
+                    throw new NotSupportedException("Connection strings are read-only.");
+                }
+
+                ElementReadOnlyField.SetValue(settings, false);
             }
 
             try
             {
-                var settings = ConfigurationManager.ConnectionStrings[name];
-                if (settings == null)
+                settings.ConnectionString = value;
+            }
+            finally
+            {
+                if (locked)
                 {
-                    return false;
+                    ElementReadOnlyField.SetValue(settings, true);
                 }
+            }
 
-                settings.ConnectionString = resolvedValue;
-                return string.Equals(settings.ConnectionString, resolvedValue, StringComparison.Ordinal);
-            }
-            catch (Exception ex)
-            {
-                AkeylessIntegrationLog.Warning(
-                    "Could not enrich connection string '" + name + "' on ConfigurationManager: " + ex.Message);
-                return false;
-            }
+            return true;
         }
 
-        private static bool TryApplyAppSetting(string logicalKey, string resolvedValue)
+        private static void SetAppSetting(string key, string value)
         {
-            if (logicalKey.StartsWith(ConnectionStringsPrefix, StringComparison.OrdinalIgnoreCase))
+            var settings = ConfigurationManager.AppSettings;
+            var locked = CollectionReadOnlyProperty != null && (bool)CollectionReadOnlyProperty.GetValue(settings);
+            if (locked)
             {
-                return false;
+                CollectionReadOnlyProperty.SetValue(settings, false);
             }
 
-            if (TryApplyAppSettingViaWebConfiguration(logicalKey, resolvedValue))
-            {
-                return true;
-            }
-
-            if (TryApplyAppSettingViaReflection(logicalKey, resolvedValue))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        private static bool TryApplyAppSettingViaWebConfiguration(string key, string resolvedValue)
-        {
             try
             {
-                var webConfig = WebConfigurationManager.OpenWebConfiguration("~");
-                var element = webConfig.AppSettings.Settings[key];
-                if (element == null)
-                {
-                    return false;
-                }
-
-                element.Value = resolvedValue;
-                return IsResolvedAppSetting(key, resolvedValue);
+                settings[key] = value;
             }
-            catch (Exception ex)
+            finally
             {
-                AkeylessIntegrationLog.Warning(
-                    "WebConfigurationManager could not enrich app setting '" + key + "': " + ex.Message);
-                return false;
-            }
-        }
-
-        private static bool TryApplyAppSettingViaReflection(string key, string resolvedValue)
-        {
-            try
-            {
-                var appSettings = ConfigurationManager.AppSettings;
-                if (appSettings == null)
+                if (locked)
                 {
-                    return false;
-                }
-
-                if (!IsReadOnlyNameValueCollection(appSettings))
-                {
-                    appSettings[key] = resolvedValue;
-                    return IsResolvedAppSetting(key, resolvedValue);
-                }
-
-                var inner = GetInnerNameValueCollection(appSettings);
-                if (inner == null)
-                {
-                    return false;
-                }
-
-                inner[key] = resolvedValue;
-                return IsResolvedAppSetting(key, resolvedValue);
-            }
-            catch (Exception ex)
-            {
-                AkeylessIntegrationLog.Warning(
-                    "Reflection could not enrich app setting '" + key + "': " + ex.Message);
-                return false;
-            }
-        }
-
-        private static bool IsResolvedAppSetting(string key, string expectedValue)
-        {
-            var current = ConfigurationManager.AppSettings[key];
-            return !string.IsNullOrEmpty(current)
-                && string.Equals(current, expectedValue, StringComparison.Ordinal)
-                && !SecretReferenceParser.TryParsePath(current, out _);
-        }
-
-        private static bool IsReadOnlyNameValueCollection(System.Collections.Specialized.NameValueCollection collection)
-        {
-            return collection != null
-                && collection.GetType().FullName != null
-                && collection.GetType().FullName.IndexOf("ReadOnlyNameValueCollection", StringComparison.Ordinal) >= 0;
-        }
-
-        private static System.Collections.Specialized.NameValueCollection GetInnerNameValueCollection(
-            System.Collections.Specialized.NameValueCollection readOnlyCollection)
-        {
-            var type = readOnlyCollection.GetType();
-            foreach (var fieldName in new[] { "_hashtable", "_collection", "col" })
-            {
-                var field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
-                if (field?.GetValue(readOnlyCollection) is System.Collections.Specialized.NameValueCollection inner)
-                {
-                    return inner;
+                    CollectionReadOnlyProperty.SetValue(settings, true);
                 }
             }
-
-            return null;
         }
     }
 }

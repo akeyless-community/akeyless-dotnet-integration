@@ -3,19 +3,17 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Configuration;
 using System.Linq;
-using System.Web.Configuration;
-using System.Web.Hosting;
 
 namespace Akeyless.Bootstrap
 {
     /// <summary>
     /// Discovers <c>akeyless://</c> references per PRD: XML configuration first, then environment variables.
-    /// Uses framework-merged configuration (typical <c>configSource</c> scenarios on IIS).
+    /// In ASP.NET, <see cref="ConfigurationManager"/> is the merged web.config, including <c>configSource</c> files.
     /// </summary>
     public static class ConfigurationSecretDiscovery
     {
         /// <summary>
-        /// Ordered discovery: web.config merge (when hosted), <see cref="ConfigurationManager"/>, then environment.
+        /// Ordered discovery: <see cref="ConfigurationManager"/>, then environment.
         /// Duplicate logical keys: first source wins.
         /// </summary>
         public static IReadOnlyList<SecretBinding> Discover()
@@ -38,50 +36,10 @@ namespace Akeyless.Bootstrap
                 ordered.Add(new SecretBinding(logicalKey, path));
             }
 
-            DiscoverWebConfiguration(TryAdd);
             DiscoverConfigurationManager(TryAdd, logicalKeysSeen);
             DiscoverEnvironment(TryAdd, logicalKeysSeen);
 
             return ordered;
-        }
-
-        private static void DiscoverWebConfiguration(Action<string, string> tryAdd)
-        {
-            if (!HostingEnvironment.IsHosted || string.IsNullOrEmpty(HostingEnvironment.ApplicationPhysicalPath))
-            {
-                return;
-            }
-
-            try
-            {
-                var webConfig = WebConfigurationManager.OpenWebConfiguration(HostingEnvironment.ApplicationPhysicalPath);
-                var appSection = webConfig.GetSection("appSettings") as AppSettingsSection;
-                if (appSection?.Settings != null)
-                {
-                    foreach (KeyValueConfigurationElement element in appSection.Settings)
-                    {
-                        tryAdd(element.Key, element.Value);
-                    }
-                }
-
-                var connSection = webConfig.GetSection("connectionStrings") as ConnectionStringsSection;
-                if (connSection?.ConnectionStrings != null)
-                {
-                    foreach (ConnectionStringSettings cs in connSection.ConnectionStrings)
-                    {
-                        if (cs == null || string.IsNullOrEmpty(cs.Name))
-                        {
-                            continue;
-                        }
-
-                        tryAdd("ConnectionStrings:" + cs.Name, cs.ConnectionString);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                AkeylessIntegrationLog.Warning("Web.config discovery skipped: " + ex.GetType().Name);
-            }
         }
 
         private static void DiscoverConfigurationManager(Action<string, string> tryAdd, HashSet<string> logicalKeysSeen)
