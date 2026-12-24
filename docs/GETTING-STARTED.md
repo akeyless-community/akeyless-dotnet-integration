@@ -85,7 +85,7 @@ You do **not** need a separate application pool per app for Akeyless. One agent 
 | **.NET 8 SDK** | Build agent, Core sample, and tests |
 | **.NET Framework 4.7.2+** | For IIS / ASP.NET Framework integration |
 | **Akeyless Gateway** | SaaS or customer-deployed; reachable from the agent (or from the app in direct mode) |
-| **API key** | Access ID + Access Key with **read** on the secret paths you reference |
+| **Auth method** | API key, cloud IAM, certificate or Universal Identity, with **read** on the secret paths you reference |
 | **Windows Server + IIS** | Required for production agent-as-service; optional for local Core testing |
 
 ---
@@ -111,7 +111,7 @@ If this succeeds, the solution (agent, libraries, sample app, tests) compiles on
    - `/prod/legacy-iis/api-shared-key` (see `examples/net8/appsettings.akeyless.example.json`)
    - `/prod/legacy-iis/sql-connection-string`
 
-2. Create or use an **API key** with read permission on those items (or their folder).
+2. Create or use an **auth method** (an API key is the simplest) with read permission on those items (or their folder).
 
 3. Note your **Gateway URL** (e.g. `https://api.akeyless.io` or your on-prem gateway).
 
@@ -147,7 +147,8 @@ Use this on a **Windows IIS server** (or run interactively for local testing wit
 | Setting / area | Purpose |
 |----------------|---------|
 | `AkeylessAgent:GatewayUrl` | Where the agent calls Akeyless |
-| `AkeylessAgent:AccessId` / `AccessKey` | Agent’s Gateway credentials |
+| `AkeylessAgent:AccessType` | Auth method: `access_key` (default), `aws_iam`, `azure_ad`, `gcp`, `cert`, `universal_identity` — see [Authentication methods](../src/Akeyless.IIS.Agent/README.md#authentication-methods) |
+| `AkeylessAgent:AccessId` / `AccessKey` | Agent’s Gateway credentials (`AccessKey` for `access_key` only) |
 | `AkeylessAgent:ListenUrl` | Must be **loopback** only (e.g. `http://127.0.0.1:17890`) |
 | `AkeylessAgent:CacheTtlSeconds` | How long resolved values stay in the agent cache |
 | `AkeylessAgent:AllowedConfigurationRoots` | Directory prefixes allowed for `discover-and-resolve` on `web.config` paths |
@@ -181,14 +182,14 @@ GET http://127.0.0.1:17890/health/ready
 ```
 
 Expected when configured correctly: HTTP **200** with `"status":"healthy"` and `"gateway":"reachable"`.  
-If `GatewayUrl` is wrong or credentials fail: HTTP **503** with `"status":"unhealthy"` and `gateway` set to `unreachable`, `auth_failed`, or `missing_credentials` (no secret values in the body).
+If `GatewayUrl` is wrong or credentials fail: HTTP **503** with `"status":"unhealthy"` and `gateway` set to `unreachable`, `auth_failed`, `missing_credentials`, or `identity_unavailable` (no secret values in the body).
 
 ### 7.4 Agent HTTP API
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
 | GET | `/health` | — | **Liveness** (process up; does not check Gateway) |
-| GET | `/health/ready` | — | **Readiness** (Auth to Gateway with AccessId/AccessKey; HTTP 200 / 503) |
+| GET | `/health/ready` | — | **Readiness** (Auth to Gateway with the configured `AccessType`; HTTP 200 / 503) |
 | POST | `/api/v1/resolve` | `{ "paths": ["/path/a"] }` | `{ "pathToValue": { "/path/a": "..." } }` |
 | POST | `/api/v1/discover-and-resolve` | `{ "configurationFilePath": "C:\\...\\web.config" }` | Map of logical config keys to resolved values |
 
@@ -400,7 +401,7 @@ on the application process instead.
 |---------|--------------|---------------|
 | Startup exception about `AKEYLESS_AGENT_URL` or Access ID/Key | App has `akeyless://` but no way to fetch | Set agent URL on pool, or direct Gateway credentials on process |
 | HTTP 403 from agent | Client not on loopback | App must call `127.0.0.1` / `localhost`, not server hostname |
-| `/health` ok but `/health/ready` unhealthy | Bad `GatewayUrl`, network, or AccessId/AccessKey | Fix agent `AkeylessAgent` settings; readiness reports `unreachable`, `auth_failed`, or `missing_credentials` |
+| `/health` ok but `/health/ready` unhealthy | Bad `GatewayUrl`, network, or credentials | Fix agent `AkeylessAgent` settings; readiness reports `unreachable`, `auth_failed`, `missing_credentials`, or `identity_unavailable` with a `detail` |
 | Secret path not found | Wrong path or ACL | Path in config matches Akeyless item; API key can read it |
 | `discover-and-resolve` fails | Path outside allowlist | Add site root to `AllowedConfigurationRoots` |
 | Framework app still shows `akeyless://` at runtime | The value was read before enrichment, or the key could not be updated | Verify `EnrichConfigurationAtStartup()` runs first in `Application_Start`; check the trace log for a warning and use `AppConfiguration` for that key |
@@ -423,13 +424,13 @@ on the application process instead.
 
 ## 14. What has been tested
 
-Automated tests live in **`tests/Akeyless.Integration.Tests`** (xUnit, **23 tests**). They run locally with:
+Automated tests live in **`tests/Akeyless.Integration.Tests`** (xUnit). They run locally with:
 
 ```bash
 dotnet test Akeyless.DotNet.Samples.sln -c Release
 ```
 
-The same command runs on **GitHub Actions** for every push and pull request to `main` / `master` (`.github/workflows/dotnet.yml`, **Ubuntu**, .NET 8 SDK). Tests do **not** call a live Akeyless Gateway; the agent uses an in-memory **fake gateway** during HTTP API tests.
+The same command runs on **GitHub Actions** for every push and pull request to `main` / `master` (`.github/workflows/dotnet.yml`, **Ubuntu and Windows**, .NET 8 SDK). Tests do **not** call a live Akeyless Gateway; the agent uses an in-memory **fake gateway** during HTTP API tests.
 
 ### Covered by automated tests
 
@@ -443,11 +444,22 @@ The same command runs on **GitHub Actions** for every push and pull request to `
 | **.NET Framework enrichment** (Windows only) | `ConfigurationManager` and `AppConfiguration` return secrets after startup and after refreshes; also in a hosted ASP.NET application with `configSource` files and the generated binding redirects (`tests/Akeyless.Bootstrap.Net472.Tests`). |
 | **Agent HTTP client** | `AkeylessLocalAgentClient` POST URLs and JSON mapping for `/api/v1/resolve` and `/api/v1/discover-and-resolve` (`AgentClientTests`). |
 
+### Agent authentication
+
+These tests run the real agent code and SDK against a **stub Gateway on localhost**:
+
+| Area | What is verified |
+|------|------------------|
+| **Access key** | Existing configurations authenticate as before (`AgentAuthSettingsTests`). |
+| **Cloud IAM** | Metadata requests and the `cloud-id` sent for AWS, Azure and GCP; the AWS signature against an independent implementation; metadata failures (`CloudAuthTests`). |
+| **Certificate** | RSA and ECDSA challenge signatures, private key never sent, expired or mismatched certificates; Windows store with a non-exportable key on Windows (`CertificateAuthTests`). |
+| **Universal Identity** | Rotation, persistence across restarts, recovery from an interrupted acknowledgement, token file protection (`UniversalIdentityAuthTests`). |
+
 ### Test environment notes
 
 - Agent API tests host the real **`Akeyless.IIS.Agent`** application via **`WebApplicationFactory`**, with **`ASPNETCORE_ENVIRONMENT=Testing`** (loopback middleware is skipped so the test host can call the app).
 - Gateway responses are **stubbed** (`FakeGatewaySecretService` returns deterministic values such as `resolved-value-for:/path`).
-- Tests run on **Linux/macOS/Windows** wherever .NET 8 is installed; CI currently uses **Ubuntu only**.
+- Tests run on **Linux/macOS/Windows** wherever .NET 8 is installed; CI uses **Ubuntu and Windows**.
 
 ### Not covered by automated tests (manual / customer validation)
 
@@ -463,7 +475,7 @@ These paths are implemented in the repository but require **manual** or **enviro
 | **Agent memory cache / TTL** | Observe cache behavior under load or after `CacheTtlSeconds` expires (not asserted in unit tests). |
 | **Framework TTL refresh** | `AKEYLESS_CACHE_TTL_SECONDS` periodic re-fetch on .NET Framework. |
 | **Exotic `web.config` chains** | Deep or unusual `configSource` / `file` merge patterns beyond the tested `appSettings configSource` case. |
-| **Auth methods beyond API key** | CSP IAM, certificate, UID (not implemented in this sample). |
+| **Cloud IAM, certificate and UID against live Akeyless** | Configure each `AccessType` on a matching machine and check `/health/ready`, then resolve a secret. |
 
 If you extend the integration, add tests under `tests/Akeyless.Integration.Tests` and keep **`dotnet test Akeyless.DotNet.Samples.sln -c Release`** green before merging.
 

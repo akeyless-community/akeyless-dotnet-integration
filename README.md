@@ -26,7 +26,7 @@ Paths are normalized with a leading `/` (for example `akeyless:///prod/db/passwo
 The **`Akeyless.IIS.Agent`** project is a **.NET 8** executable intended to run as a **Windows Service** on IIS servers. It:
 
 - Listens only on **loopback** (default `http://127.0.0.1:17890`; validated at startup).
-- Authenticates to the **Akeyless Gateway** and maintains an **in-memory cache** with TTL (`AkeylessAgent:CacheTtlSeconds`).
+- Authenticates to the **Akeyless Gateway** with an API key, cloud IAM (AWS, Azure, GCP), a certificate or Universal Identity ([settings](src/Akeyless.IIS.Agent/README.md#authentication-methods)), and maintains an **in-memory cache** with TTL (`AkeylessAgent:CacheTtlSeconds`).
 - Exposes **`GET /health`** (liveness), **`GET /health/ready`** (Gateway Auth readiness), **`POST /api/v1/resolve`**, and **`POST /api/v1/discover-and-resolve`**.
 
 **IIS application pools** should set **`AKEYLESS_AGENT_URL`** to the agent base URL. They **do not** need `AKEYLESS_ACCESS_ID` / `AKEYLESS_ACCESS_KEY` when the agent is used.
@@ -181,6 +181,7 @@ dotnet test Akeyless.DotNet.Samples.sln -c Release
 `tests/Akeyless.Integration.Tests` (xUnit) covers:
 
 - **IIS Agent HTTP API** (`/health`, `/health/ready`, `/api/v1/resolve`, `/api/v1/discover-and-resolve`) using `WebApplicationFactory` with a **fake** gateway (no real Akeyless calls).
+- **Agent authentication** for every supported access type, against a stub Gateway on localhost.
 - **`Akeyless.Agent.Client`** HTTP serialization against a stub handler.
 - **`SecretReferenceParser`**, **`AllowedPathValidator`**, **`ConfigurationDiscoveryService`** (XML + `configSource`), and **ASP.NET Core `ConfigurationSecretDiscovery`**.
 

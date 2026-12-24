@@ -1,8 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
-using akeyless.Api;
+using System.Globalization;
+using Akeyless.IIS.Agent.Services.Authentication;
+using akeyless.Client;
 using akeyless.Model;
-using AkeylessClientConfiguration = akeyless.Client.Configuration;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -20,13 +21,21 @@ public sealed class GatewaySecretService : IGatewaySecretService
     private readonly AgentOptions _options;
     private readonly IMemoryCache _cache;
     private readonly ILogger<GatewaySecretService> _logger;
+    private readonly GatewayApi _gateway;
+    private readonly GatewayAuthenticator _authenticator;
     private readonly object _tokenLock = new();
     private string? _cachedToken;
     private DateTimeOffset _tokenExpiresUtc = DateTimeOffset.MinValue;
-    private V2Api? _api;
 
-    public GatewaySecretService(IOptions<AgentOptions> options, IMemoryCache cache, ILogger<GatewaySecretService> logger)
+    public GatewaySecretService(
+        IOptions<AgentOptions> options,
+        IMemoryCache cache,
+        ILogger<GatewaySecretService> logger,
+        GatewayApi gateway,
+        GatewayAuthenticator authenticator)
     {
+        _gateway = gateway;
+        _authenticator = authenticator;
         _options = options.Value;
         _cache = cache;
         _logger = logger;
@@ -41,9 +50,9 @@ public sealed class GatewaySecretService : IGatewaySecretService
             return Task.FromResult(cached);
         }
 
-        if (string.IsNullOrWhiteSpace(_options.AccessId) || string.IsNullOrWhiteSpace(_options.AccessKey))
+        if (AgentAuthSettings.FindProblem(_options) is { } problem)
         {
-            return Task.FromResult(CacheReadiness(GatewayReadinessResult.MissingCredentials()));
+            return Task.FromResult(CacheReadiness(GatewayReadinessResult.MissingCredentials(problem)));
         }
 
         if (string.IsNullOrWhiteSpace(_options.GatewayUrl))
@@ -85,23 +94,28 @@ public sealed class GatewaySecretService : IGatewaySecretService
 
     private static GatewayReadinessResult ClassifyReadinessFailure(Exception ex)
     {
-        var message = ex.Message ?? string.Empty;
-        var combined = ex.ToString();
-
-        if (message.Contains("credentials missing", StringComparison.OrdinalIgnoreCase) ||
-            (message.Contains("AccessId", StringComparison.OrdinalIgnoreCase) &&
-             message.Contains("AccessKey", StringComparison.OrdinalIgnoreCase)))
+        // Both exception types carry messages written by the agent, never Gateway or metadata bodies.
+        if (ex is AgentAuthConfigurationException)
         {
-            return GatewayReadinessResult.MissingCredentials();
+            return GatewayReadinessResult.MissingCredentials(ex.Message);
         }
 
-        if (message.Contains("authentication failed", StringComparison.OrdinalIgnoreCase) ||
-            combined.Contains("401", StringComparison.OrdinalIgnoreCase) ||
-            combined.Contains("403", StringComparison.OrdinalIgnoreCase) ||
+        if (ex is MachineIdentityException)
+        {
+            return GatewayReadinessResult.IdentityUnavailable(ex.Message);
+        }
+
+        var message = ex.Message ?? string.Empty;
+        var combined = ex.ToString();
+        var status = (ex as ApiException)?.ErrorCode ?? 0;
+
+        if (status is 401 or 403 ||
+            message.Contains("authentication failed", StringComparison.OrdinalIgnoreCase) ||
             combined.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase) ||
             combined.Contains("Forbidden", StringComparison.OrdinalIgnoreCase))
         {
-            return GatewayReadinessResult.AuthFailed("Gateway rejected AccessId/AccessKey authentication.");
+            return GatewayReadinessResult.AuthFailed(
+                "Gateway rejected authentication; check the access type, AccessId and auth method restrictions.");
         }
 
         if (combined.Contains("NameResolutionFailure", StringComparison.OrdinalIgnoreCase) ||
@@ -122,7 +136,10 @@ public sealed class GatewaySecretService : IGatewaySecretService
             return GatewayReadinessResult.Unreachable("Gateway could not be reached (network or GatewayUrl).");
         }
 
-        return GatewayReadinessResult.Unreachable("Gateway connectivity or authentication check failed.");
+        return GatewayReadinessResult.Unreachable(
+            status > 0
+                ? $"Gateway answered the authentication request with HTTP {status}."
+                : "Gateway connectivity or authentication check failed.");
     }
 
     public Task<IReadOnlyDictionary<string, string>> ResolvePathsAsync(
@@ -158,7 +175,7 @@ public sealed class GatewaySecretService : IGatewaySecretService
         }
 
         var token = GetOrRefreshToken();
-        var api = GetApi();
+        var api = _gateway.Client;
         var body = new GetSecretValue(names: toFetch.ToList(), token: token);
         var raw = api.GetSecretValue(body) ?? new Dictionary<string, object>();
 
@@ -191,18 +208,6 @@ public sealed class GatewaySecretService : IGatewaySecretService
         return Task.FromResult<IReadOnlyDictionary<string, string>>(result);
     }
 
-    private V2Api GetApi()
-    {
-        if (_api != null)
-        {
-            return _api;
-        }
-
-        var cfg = new AkeylessClientConfiguration { BasePath = _options.GatewayUrl.TrimEnd('/') };
-        _api = new V2Api(cfg);
-        return _api;
-    }
-
     private string GetOrRefreshToken()
     {
         lock (_tokenLock)
@@ -213,14 +218,7 @@ public sealed class GatewaySecretService : IGatewaySecretService
             }
         }
 
-        if (string.IsNullOrEmpty(_options.AccessId) || string.IsNullOrEmpty(_options.AccessKey))
-        {
-            throw new InvalidOperationException(
-                "Agent Gateway credentials missing: set AkeylessAgent:AccessId and AkeylessAgent:AccessKey (or environment variables).");
-        }
-
-        var api = GetApi();
-        var auth = api.Auth(new Auth(accessId: _options.AccessId, accessKey: _options.AccessKey));
+        var auth = _authenticator.Authenticate();
         if (auth?.Token is not { Length: > 0 } token)
         {
             throw new InvalidOperationException("Gateway authentication failed.");
@@ -229,10 +227,33 @@ public sealed class GatewaySecretService : IGatewaySecretService
         lock (_tokenLock)
         {
             _cachedToken = token;
-            _tokenExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(15);
+            _tokenExpiresUtc = GetTokenExpiry(auth.Expiration, DateTimeOffset.UtcNow);
         }
 
         _logger.LogInformation("Gateway auth token refreshed (token value not logged).");
         return token;
+    }
+
+    /// <summary>
+    /// Tokens are reused for at most 15 minutes, and for less when the Gateway issues a shorter one (a Universal
+    /// Identity session ends with its token). The Gateway format is <c>2026-01-31 10:20:30 +0000 UTC</c>.
+    /// </summary>
+    public static DateTimeOffset GetTokenExpiry(string? expiration, DateTimeOffset now)
+    {
+        var limit = now.AddMinutes(15);
+        var parts = expiration?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>();
+        if (parts.Length >= 3 && parts[2].Length == 5 &&
+            DateTimeOffset.TryParseExact(
+                $"{parts[0]} {parts[1]} {parts[2].Insert(3, ":")}",
+                "yyyy-MM-dd HH:mm:ss zzz",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var parsed) &&
+            parsed < limit)
+        {
+            return parsed;
+        }
+
+        return limit;
     }
 }

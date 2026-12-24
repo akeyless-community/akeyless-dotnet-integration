@@ -19,7 +19,7 @@ This document maps the repository to **PRD: Akeyless Secrets Provider for Legacy
 | **High concurrency / pooling** | Partial | Agent reuses **single `V2Api`** and **auth token** in-process; HTTP keep-alive via `HttpClient` defaults. |
 | **Startup enrichment / unified configuration** | Implemented | Framework: `EnrichConfigurationAtStartup` updates the in-memory `ConfigurationManager` (app settings and connection strings); `AppConfiguration` for static helpers. .NET 8: `AddAkeylessResolvedSecrets` on `IConfiguration`. No custom `SettingsProvider` in app code. |
 | **Auth: API Key** | Implemented | Agent + direct path use Access ID / Key. |
-| **Auth: CSP IAM, Cert, UID** | Not implemented | Extend `GatewaySecretService` / SDK `Auth` overloads; configuration hooks reserved. |
+| **Auth: CSP IAM, Cert, UID** | Implemented (agent) | `AkeylessAgent:AccessType` = `aws_iam`, `azure_ad`, `gcp`, `cert`, `universal_identity`. Direct mode (no agent) supports API key only. |
 | **Logging & auditing (no secret values)** | Implemented | Agent + app log **counts/phases**; optional **Windows Event Log** for agent. |
 | **Windows Event Viewer / Syslog / ELK** | Partial | **Event Log** wired for agent on Windows; Syslog/ELK via host logging pipeline. |
 

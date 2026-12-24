@@ -3,6 +3,8 @@ using System.Text.Json;
 using Akeyless.Agent.Client;
 using Akeyless.IIS.Agent;
 using Akeyless.IIS.Agent.Services;
+using Akeyless.IIS.Agent.Services.Authentication;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -34,9 +36,17 @@ builder.Services
 
         return true;
     }, "ListenUrl must be a loopback URL (127.0.0.1 or localhost).")
+    .Validate(
+        o => AgentAuthSettings.TryParse(o.AccessType, out _),
+        "AccessType must be one of: " + AgentAuthSettings.SupportedTypes + ".")
     .ValidateOnStart();
 
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<GatewayApi>();
+builder.Services.AddSingleton(_ => new CloudIdentityProvider());
+builder.Services.AddSingleton<UniversalIdentityTokenManager>();
+builder.Services.AddSingleton<GatewayAuthenticator>();
+builder.Services.AddHostedService<UniversalIdentityRotationService>();
 builder.Services.AddSingleton<IGatewaySecretService, GatewaySecretService>();
 builder.Services.AddSingleton<ConfigurationDiscoveryService>();
 builder.Services.AddSingleton<AllowedPathValidator>();
@@ -71,13 +81,14 @@ var json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.C
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", role = "akeyless-iis-agent" }));
 
-app.MapGet("/health/ready", async (IGatewaySecretService gw, CancellationToken ct) =>
+app.MapGet("/health/ready", async (IGatewaySecretService gw, IOptions<AgentOptions> options, CancellationToken ct) =>
 {
     var probe = await gw.CheckGatewayReadyAsync(ct).ConfigureAwait(false);
     var body = new
     {
         status = probe.IsReady ? "healthy" : "unhealthy",
         role = "akeyless-iis-agent",
+        accessType = options.Value.AccessType,
         gateway = probe.Gateway,
         detail = probe.Detail,
     };

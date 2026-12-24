@@ -10,7 +10,7 @@ public interface IGatewaySecretService
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// Probes Gateway reachability and AccessId/AccessKey authentication for readiness checks.
+    /// Probes Gateway reachability and authentication with the configured access type for readiness checks.
     /// Does not return secret values, tokens, or raw Gateway error bodies.
     /// </summary>
     Task<GatewayReadinessResult> CheckGatewayReadyAsync(CancellationToken cancellationToken);
