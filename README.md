@@ -26,12 +26,41 @@ Paths are normalized with a leading `/` (for example `akeyless:///prod/db/passwo
 The **`Akeyless.IIS.Agent`** project is a **.NET 8** executable intended to run as a **Windows Service** on IIS servers. It:
 
 - Listens only on **loopback** (default `http://127.0.0.1:17890`; validated at startup).
-- Authenticates to the **Akeyless Gateway** with an API key, cloud IAM (AWS, Azure, GCP), a certificate or Universal Identity ([settings](src/Akeyless.IIS.Agent/README.md#authentication-methods)), and maintains an **in-memory cache** with TTL (`AkeylessAgent:CacheTtlSeconds`).
+- Authenticates to the **Akeyless Gateway** with an API key, cloud IAM (AWS, Azure, GCP), a certificate or Universal Identity ([authentication types](#agent-authentication-types)), and maintains an **in-memory cache** with TTL (`AkeylessAgent:CacheTtlSeconds`).
 - Exposes **`GET /health`** (liveness), **`GET /health/ready`** (Gateway Auth readiness), **`POST /api/v1/resolve`**, and **`POST /api/v1/discover-and-resolve`**.
 
 **IIS application pools** should set **`AKEYLESS_AGENT_URL`** to the agent base URL. They **do not** need `AKEYLESS_ACCESS_ID` / `AKEYLESS_ACCESS_KEY` when the agent is used.
 
-Publish the agent, configure `appsettings.json` (or environment variables such as `AkeylessAgent__AccessId`), install as a service — see **`scripts/install-windows-service.example.md`**.
+Publish the agent, configure `appsettings.json` (or environment variables such as `AkeylessAgent__AccessType` and `AkeylessAgent__AccessId`), install as a service — see **`scripts/install-windows-service.example.md`**.
+
+### Agent authentication types
+
+Set **`AkeylessAgent:AccessType`** in the agent's `appsettings.json`, or `AkeylessAgent__AccessType` as an environment variable on the agent service. If it is not set, the agent uses `access_key`.
+
+| `AccessType` | Authenticates with | Settings (under `AkeylessAgent`) |
+|--------------|--------------------|----------------------------------|
+| `access_key` (default) | API key | `AccessId`, `AccessKey` |
+| `aws_iam` | AWS IAM (EC2 instance profile or AWS environment credentials) | `AccessId` |
+| `azure_ad` | Azure VM managed identity | `AccessId`; optional `AzureObjectId` or `AzureClientId` |
+| `gcp` | GCP VM service account | `AccessId`; optional `GcpAudience` |
+| `cert` | Client certificate | `AccessId`, and `CertThumbprint` (Windows store) or `CertFile` + `CertKeyFile` |
+| `universal_identity` | Universal Identity token, rotated by the agent | `UidToken`, `UidTokenFile`; optional `UidRotationMinutes` |
+
+Example, with no secret in the configuration:
+
+```json
+{
+  "AkeylessAgent": {
+    "GatewayUrl": "https://api.akeyless.io",
+    "AccessType": "aws_iam",
+    "AccessId": "p-xxxx"
+  }
+}
+```
+
+`GET /health/ready` returns the active `accessType` and whether authentication succeeded. Setup steps, all options and limits: [agent README](src/Akeyless.IIS.Agent/README.md#authentication-methods).
+
+These types apply to the **agent** only. Direct mode (no agent) supports an API key only.
 
 ## Requirements
 
@@ -42,11 +71,13 @@ Publish the agent, configure `appsettings.json` (or environment variables such a
 
 ## Environment variables
 
+These are set on the **application** (for example the app pool). Agent settings use the `AkeylessAgent__` prefix; see [Agent authentication types](#agent-authentication-types).
+
 | Variable | Description |
 |----------|-------------|
 | `AKEYLESS_AGENT_URL` | **Recommended:** base URL of the local agent (e.g. `http://127.0.0.1:17890`). When set, **Gateway credentials are not required** on the app pool. |
 | `AKEYLESS_GW_URL` | Gateway base URL for **direct** mode (no agent). Default `https://api.akeyless.io`. |
-| `AKEYLESS_ACCESS_ID` | Access ID (direct mode only, unless agent URL is unset). |
+| `AKEYLESS_ACCESS_ID` | API key Access ID (direct mode only). |
 | `AKEYLESS_ACCESS_KEY` | Access Key (direct mode only). |
 | `AKEYLESS_SECRET_NAMES` | Optional fallback: `/path/one;/path/two` when you are not using `akeyless://` in config. Logical key equals the path. |
 | `AKEYLESS_CACHE_TTL_SECONDS` | Optional **(.NET Framework library only)**; if set to a positive number of seconds, periodically re-fetches secrets into the in-memory overlay (see `AkeylessFrameworkBootstrapper`). |
