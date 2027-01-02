@@ -17,6 +17,7 @@ public sealed class AgentApiTests : IDisposable
 
     private readonly string _tempRoot;
     private readonly AgentWebApplicationFactory _factory;
+    private readonly Dictionary<string, string?> _config;
 
     public AgentApiTests()
     {
@@ -31,7 +32,10 @@ public sealed class AgentApiTests : IDisposable
             ["AkeylessAgent:AccessKey"] = "test",
             ["AkeylessAgent:CacheTtlSeconds"] = "60",
             ["AkeylessAgent:AllowedConfigurationRoots:0"] = _tempRoot,
+            ["AkeylessAgent:Clients:0:Account"] = AgentWebApplicationFactory.CallerSid,
+            ["AkeylessAgent:Clients:0:AllowedPaths:0"] = "/prod/*",
         };
+        _config = cfg;
 
         _factory = new AgentWebApplicationFactory(cfg);
     }
@@ -216,5 +220,87 @@ public sealed class AgentApiTests : IDisposable
                 // ignore
             }
         }
+    }
+
+    private static FakeGatewaySecretService GatewayThatMustNotBeCalled() =>
+        new(_ => throw new InvalidOperationException("The Gateway must not be called for a denied request."));
+
+    private string WriteConfig(string name, string xml)
+    {
+        var path = Path.Combine(_tempRoot, name);
+        File.WriteAllText(path, xml);
+        return path;
+    }
+
+    [Fact]
+    public async Task Unidentified_caller_is_denied_on_both_endpoints()
+    {
+        await using var factory = new AgentWebApplicationFactory(_config, GatewayThatMustNotBeCalled()) { Caller = null };
+        var client = factory.CreateClient();
+        var file = WriteConfig(
+            "web.config", "<configuration><appSettings><add key='K' value='akeyless:///prod/x' /></appSettings></configuration>");
+
+        var resolve = await client.PostAsJsonAsync("/api/v1/resolve", new ResolveByPathsRequest { Paths = new() { "/prod/x" } });
+        var discover = await client.PostAsJsonAsync(
+            "/api/v1/discover-and-resolve", new DiscoverAndResolveRequest { ConfigurationFilePath = file });
+
+        Assert.Equal(HttpStatusCode.Forbidden, resolve.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, discover.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/other/x")]
+    [InlineData("/prod")]
+    [InlineData("/Prod/x")]
+    [InlineData("/production/x")]
+    public async Task Resolve_denies_the_whole_request_when_one_path_is_not_allowed(string path)
+    {
+        await using var factory = new AgentWebApplicationFactory(_config, GatewayThatMustNotBeCalled());
+        var res = await factory.CreateClient().PostAsJsonAsync(
+            "/api/v1/resolve", new ResolveByPathsRequest { Paths = new() { "/prod/x", path } });
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.Contains(path, await res.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("/prod/../other/x")]
+    [InlineData("/prod//x")]
+    [InlineData("/prod/..\\x")]
+    public async Task Resolve_rejects_ambiguous_paths(string path)
+    {
+        await using var factory = new AgentWebApplicationFactory(_config, GatewayThatMustNotBeCalled());
+        var res = await factory.CreateClient().PostAsJsonAsync(
+            "/api/v1/resolve", new ResolveByPathsRequest { Paths = new() { path } });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Discover_denies_paths_of_another_site_without_revealing_them()
+    {
+        await using var factory = new AgentWebApplicationFactory(_config, GatewayThatMustNotBeCalled());
+        var file = WriteConfig(
+            "web.config", "<configuration><appSettings><add key='K' value='akeyless:///siteB/hidden' /></appSettings></configuration>");
+
+        var res = await factory.CreateClient().PostAsJsonAsync(
+            "/api/v1/discover-and-resolve", new DiscoverAndResolveRequest { ConfigurationFilePath = file });
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.DoesNotContain("hidden", await res.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("<appSettings configSource='../outside.config' />")]
+    [InlineData("<appSettings file='../outside.config' />")]
+    [InlineData("<connectionStrings configSource='../outside.config' />")]
+    public async Task Discover_does_not_follow_includes_outside_the_allowed_roots(string section)
+    {
+        await using var factory = new AgentWebApplicationFactory(_config, GatewayThatMustNotBeCalled());
+        var file = WriteConfig("web.config", "<configuration>" + section + "</configuration>");
+
+        var res = await factory.CreateClient().PostAsJsonAsync(
+            "/api/v1/discover-and-resolve", new DiscoverAndResolveRequest { ConfigurationFilePath = file });
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
     }
 }
