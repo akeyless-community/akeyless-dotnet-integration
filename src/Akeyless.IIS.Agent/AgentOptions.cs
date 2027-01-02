@@ -64,11 +64,31 @@ public sealed class AgentOptions
     /// <summary>Sliding cache TTL per secret path in the agent process.</summary>
     public int CacheTtlSeconds { get; set; } = 300;
 
-    /// <summary>HTTP listen URL; must use loopback (e.g. http://127.0.0.1:17890).</summary>
+    /// <summary>Which Windows accounts may read which secrets. Empty means nobody.</summary>
+    public List<AgentClient> Clients { get; set; } = new();
+
+    /// <summary>Windows named pipe that serves secrets; applications use <c>pipe://{PipeName}</c>.</summary>
+    public string PipeName { get; set; } = "akeyless-iis-agent";
+
+    /// <summary>
+    /// Serves secrets over HTTP without knowing the caller. Ignored unless the environment is Development.
+    /// </summary>
+    public bool AllowUnauthenticatedHttpInDevelopment { get; set; }
+
+    /// <summary>HTTP listen URL for health checks; must use loopback (e.g. http://127.0.0.1:17890).</summary>
     public string ListenUrl { get; set; } = "http://127.0.0.1:17890";
 
     /// <summary>
     /// Full directory roots allowed for <c>/api/v1/discover-and-resolve</c> (e.g. <c>C:\\inetpub\\wwwroot</c>).
     /// </summary>
     public List<string> AllowedConfigurationRoots { get; set; } = new();
+}
+
+public sealed class AgentClient
+{
+    /// <summary>Windows account, group or SID, e.g. <c>IIS APPPOOL\SiteA</c>.</summary>
+    public string Account { get; set; } = string.Empty;
+
+    /// <summary>Exact item paths, or folders ending in <c>/*</c>. Case-sensitive.</summary>
+    public List<string> AllowedPaths { get; set; } = new();
 }

@@ -21,8 +21,10 @@ public sealed class ConfigurationDiscoveryService
 
     /// <summary>
     /// Returns logical key → Akeyless item path for every <c>akeyless://</c> reference found.
+    /// <paramref name="isFileAllowed"/> also applies to files pulled in by <c>configSource</c> and <c>file</c>.
     /// </summary>
-    public IReadOnlyList<(string LogicalKey, string SecretPath)> DiscoverBindings(string configurationFilePath)
+    public IReadOnlyList<(string LogicalKey, string SecretPath)> DiscoverBindings(
+        string configurationFilePath, Func<string, bool>? isFileAllowed = null)
     {
         var baseDir = Path.GetDirectoryName(configurationFilePath);
         if (string.IsNullOrEmpty(baseDir))
@@ -31,17 +33,21 @@ public sealed class ConfigurationDiscoveryService
         }
 
         var list = new List<(string, string)>();
-        LoadInto(configurationFilePath, baseDir, list);
+        LoadInto(configurationFilePath, baseDir, list, isFileAllowed ?? (_ => true));
         _logger.LogInformation("Discovery found {Count} secret reference(s) in configuration chain.", list.Count);
         return list;
     }
 
-    private static void LoadInto(string configPath, string baseDir, List<(string LogicalKey, string SecretPath)> list)
+    private static void LoadInto(string configPath, string baseDir, List<(string LogicalKey, string SecretPath)> list, Func<string, bool> isFileAllowed)
     {
         if (!File.Exists(configPath))
         {
             throw new FileNotFoundException("Configuration file not found: " + configPath);
         }
+
+        string Included(string file) => isFileAllowed(file)
+            ? file
+            : throw new UnauthorizedAccessException("An included configuration file is outside the allowed roots.");
 
         var doc = XDocument.Load(configPath, LoadOptions.PreserveWhitespace);
 
@@ -52,7 +58,7 @@ public sealed class ConfigurationDiscoveryService
             if (!string.IsNullOrWhiteSpace(externalFile))
             {
                 var merged = Path.GetFullPath(Path.Combine(baseDir, externalFile));
-                ParseAppSettingsFile(merged, list);
+                ParseAppSettingsFile(Included(merged), list);
             }
             else
             {
@@ -60,7 +66,7 @@ public sealed class ConfigurationDiscoveryService
                 if (!string.IsNullOrWhiteSpace(configSource))
                 {
                     var merged = Path.GetFullPath(Path.Combine(baseDir, configSource));
-                    ParseAppSettingsFile(merged, list);
+                    ParseAppSettingsFile(Included(merged), list);
                 }
                 else
                 {
@@ -76,7 +82,7 @@ public sealed class ConfigurationDiscoveryService
             if (!string.IsNullOrWhiteSpace(configSource))
             {
                 var merged = Path.GetFullPath(Path.Combine(baseDir, configSource));
-                ParseConnectionStringsFile(merged, list);
+                ParseConnectionStringsFile(Included(merged), list);
             }
             else
             {

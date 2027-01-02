@@ -11,7 +11,7 @@ using System.Text.Json;
 namespace Akeyless.Agent.Client;
 
 /// <summary>
-/// Calls the local Akeyless IIS Agent (localhost REST). Does not log secret values.
+/// Calls the local Akeyless IIS Agent. Does not log secret values.
 /// </summary>
 public sealed class AkeylessLocalAgentClient : IDisposable
 {
@@ -21,9 +21,15 @@ public sealed class AkeylessLocalAgentClient : IDisposable
         PropertyNameCaseInsensitive = true,
     };
 
+    private const string PipeScheme = "pipe://";
     private readonly HttpClient _http;
     private readonly string _baseUrl;
 
+    /// <param name="agentBaseUrl">
+    /// <c>pipe://akeyless-iis-agent</c>, optionally with <c>?owner=SID</c> when the service runs under a custom account.
+    /// An <c>http://</c> URL reaches secrets only on a development agent.
+    /// </param>
+    /// <param name="handler">Replaces the transport (tests).</param>
     public AkeylessLocalAgentClient(string agentBaseUrl, HttpMessageHandler? handler = null)
     {
         if (string.IsNullOrWhiteSpace(agentBaseUrl))
@@ -31,7 +37,24 @@ public sealed class AkeylessLocalAgentClient : IDisposable
             throw new ArgumentException("Agent base URL is required.", nameof(agentBaseUrl));
         }
 
+        agentBaseUrl = agentBaseUrl.Trim();
         _baseUrl = agentBaseUrl.TrimEnd('/');
+        if (agentBaseUrl.StartsWith(PipeScheme, StringComparison.OrdinalIgnoreCase))
+        {
+            const string ownerKey = "?owner=";
+            var name = agentBaseUrl.Substring(PipeScheme.Length);
+            var query = name.IndexOf(ownerKey, StringComparison.OrdinalIgnoreCase);
+            var owner = query < 0 ? null : name.Substring(query + ownerKey.Length);
+            name = (query < 0 ? name : name.Substring(0, query)).TrimEnd('/');
+            if (name.Length == 0 || name.IndexOfAny(new[] { '/', '\\', '?' }) >= 0 || owner?.Length == 0)
+            {
+                throw new ArgumentException("Use pipe://<name> or pipe://<name>?owner=<SID>.", nameof(agentBaseUrl));
+            }
+
+            handler ??= new AgentPipeHandler(name, owner);
+            _baseUrl = "http://localhost";
+        }
+
         _http = handler == null ? new HttpClient() : new HttpClient(handler);
         _http.Timeout = TimeSpan.FromSeconds(120);
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -60,7 +83,7 @@ public sealed class AkeylessLocalAgentClient : IDisposable
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         using var resp = await _http.PostAsync(_baseUrl + "/api/v1/resolve", content, cancellationToken)
             .ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(resp).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
         var parsed = JsonSerializer.Deserialize<ResolveByPathsResponse>(body, JsonOptions);
         return parsed?.PathToValue ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -84,11 +107,33 @@ public sealed class AkeylessLocalAgentClient : IDisposable
         using var resp = await _http
             .PostAsync(_baseUrl + "/api/v1/discover-and-resolve", content, cancellationToken)
             .ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
+        await ThrowIfFailedAsync(resp).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
         var parsed = JsonSerializer.Deserialize<DiscoverAndResolveResponse>(body, JsonOptions);
         return parsed?.LogicalKeyToValue ??
                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Error bodies come from the agent and name accounts and paths, never values.</summary>
+    private static async Task ThrowIfFailedAsync(HttpResponseMessage response)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        string? error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+            error = doc.RootElement.GetProperty("error").GetString();
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            // No usable detail; the status code is reported.
+        }
+
+        throw new HttpRequestException($"Akeyless agent returned HTTP {(int)response.StatusCode}. {error}".TrimEnd());
     }
 
     public void Dispose() => _http.Dispose();

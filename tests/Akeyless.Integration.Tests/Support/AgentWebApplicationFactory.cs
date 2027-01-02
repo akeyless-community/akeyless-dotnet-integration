@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using Akeyless.IIS.Agent;
 using Akeyless.IIS.Agent.Services;
+using Akeyless.IIS.Agent.Services.Authorization;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -23,6 +25,16 @@ public sealed class AgentWebApplicationFactory : WebApplicationFactory<Program>
         _fakeGateway = fakeGateway ?? new FakeGatewaySecretService();
     }
 
+    public const string CallerSid = "S-1-5-21-1000";
+
+    /// <summary>The Windows account the named pipe would report; null means the caller is not identified.</summary>
+    public CallerIdentity? Caller { get; init; } = new("TEST\\caller", new HashSet<string> { CallerSid });
+
+    private sealed class FakeCallers(CallerIdentity? caller) : ICallerIdentityProvider
+    {
+        public CallerIdentity? GetCaller(HttpContext context) => caller;
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
@@ -35,6 +47,8 @@ public sealed class AgentWebApplicationFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll(typeof(IGatewaySecretService));
             services.AddSingleton<IGatewaySecretService>(_fakeGateway);
+            services.RemoveAll(typeof(ICallerIdentityProvider));
+            services.AddSingleton<ICallerIdentityProvider>(new FakeCallers(Caller));
         });
     }
 
